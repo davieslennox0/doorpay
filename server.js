@@ -6,7 +6,8 @@ import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { FiberClient } from './lib/fiber.js';
-import { getPqKeypair, signReceipt, toBase64 } from './lib/pq-signing.js';
+import { getPqKeypair, signReceipt, toBase64, verifyPqSignature } from './lib/pq-signing.js';
+import { AnchorService, readAnchors, leafFor } from './lib/anchor.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.DOORPAY_PORT || 3201);
@@ -24,6 +25,7 @@ const vendorFiber = new FiberClient(VENDOR_RPC);
 const buyerFiber = new FiberClient(BUYER_RPC);
 const pq = getPqKeypair(PQ_SEED);
 const pqPublicKey = toBase64(pq.publicKey);
+const anchorService = new AnchorService({ anchorPrivateKey: process.env.ANCHOR_PRIVATE_KEY, network: 'testnet' });
 
 function loadOrders() {
   if (!fs.existsSync(ORDERS_PATH)) return {};
@@ -70,6 +72,7 @@ function signedReceipt(order, extra) {
   const signed = signReceipt(payload, PQ_SEED);
   const receipt = { ...payload, signature: signed.signature, publicKey: signed.publicKey, algorithm: signed.algorithm };
   appendReceipt(receipt);
+  anchorService.recordReceipt(receipt);
   return receipt;
 }
 
@@ -189,6 +192,24 @@ app.post('/api/orders/:id/reject', async (req, res) => {
   const receipt = signedReceipt(order, { status: 'refunded', reason });
   saveOrders(orders);
   res.json({ order: publicOrder(order), receipt });
+});
+
+function readReceipts() {
+  if (!fs.existsSync(RECEIPTS_PATH)) return [];
+  return fs.readFileSync(RECEIPTS_PATH, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+
+app.get('/api/anchors', (req, res) => res.json({ anchors: readAnchors() }));
+
+app.get('/api/receipts/:id/verify', (req, res) => {
+  const receipts = readReceipts();
+  const receipt = receipts.find((r) => r.receiptId === req.params.id);
+  if (!receipt) return res.status(404).json({ error: 'receipt not found' });
+  const { signature, publicKey, algorithm, ...payload } = receipt;
+  const signatureValid = verifyPqSignature(payload, signature, publicKey);
+  const anchor = readAnchors().find((a) => a.receiptIds.includes(receipt.receiptId)) || null;
+  const merkle = anchor ? anchorService.proofFor(receipt.receiptId, receipts) : null;
+  res.json({ receipt, signatureValid, algorithm, anchor, merkleValid: merkle ? Boolean(merkle.valid ?? merkle) : null });
 });
 
 app.get('/api/stats', (req, res) => {

@@ -1,0 +1,13 @@
+doorpay.managerx.xyz {
+	encode zstd gzip
+
+	handle /api/* {
+		reverse_proxy 127.0.0.1:3201
+	}
+
+	handle {
+		root * /var/www/doorpay
+		try_files {path} /index.html
+		file_server
+	}
+}
