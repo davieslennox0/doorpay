@@ -170,9 +170,24 @@ async function orderPage(id) {
         <div class="row"><span>Amount</span><b>${naira(o.amountShannons)} <span class="muted">(${ckbOf(o.amountShannons)})</span></b></div>
         <div class="row"><span>Buyer</span><b>${esc(o.buyerName)}</b></div>
         <p class="muted">Funds are locked, not paid. They only reach the vendor when you scan your delivery code at the door. Rejected or not delivered within ${Math.round(data.windowMs / 3600000)} hours = refunded.</p>
-        <button id="lock">Pay &amp; lock</button>
+        <button id="walletPay">Pay with my wallet (QR)</button>
+        <button class="secondary" id="lock">Pay with hosted demo wallet</button>
         <div id="msg"></div>
       </div>`;
+    document.getElementById('walletPay').onclick = async () => {
+      const btn = document.getElementById('walletPay');
+      btn.disabled = true; btn.textContent = 'Creating invoice…';
+      try {
+        const secret = crypto.getRandomValues(new Uint8Array(32));
+        const paymentHash = await sha256Hex(secret);
+        localStorage.setItem(secretKey, toHex(secret));
+        await api.post(`/api/orders/${id}/invoice`, { paymentHash });
+        orderPage(id);
+      } catch (e) {
+        btn.disabled = false; btn.textContent = 'Pay with my wallet (QR)';
+        document.getElementById('msg').innerHTML = `<p class="err">${esc(e.message)}</p>`;
+      }
+    };
     document.getElementById('lock').onclick = async () => {
       const btn = document.getElementById('lock');
       btn.disabled = true; btn.textContent = 'Locking… (~10s)';
@@ -187,6 +202,29 @@ async function orderPage(id) {
         document.getElementById('msg').innerHTML = `<p class="err">${esc(e.message)}</p>`;
       }
     };
+    return;
+  }
+
+  if (o.status === 'awaiting') {
+    $app.innerHTML = `
+      <div class="card center">
+        <div class="row"><span>${esc(o.item)}</span>${chip('created')}</div>
+        <p class="muted">Scan with a Fiber wallet to pay ${naira(o.amountShannons)} (${ckbOf(o.amountShannons)}). It locks until you scan the delivery code at the door.</p>
+        <div id="qr"></div>
+        <p class="muted" style="word-break:break-all;font-size:11px">${esc(data.invoice || '')}</p>
+        <p class="muted">Waiting for your wallet…</p>
+        <div id="msg"></div>
+      </div>`;
+    if (data.invoice) QRCode.toCanvas(document.createElement('canvas'), data.invoice, { width: 260 }, (err, canvas) => {
+      if (!err) document.getElementById('qr').appendChild(canvas);
+    });
+    const poll = setInterval(async () => {
+      if (!document.getElementById('qr')) return clearInterval(poll);
+      try {
+        const d = await api.get(`/api/orders/${id}`);
+        if (d.order.status !== 'awaiting') { clearInterval(poll); orderPage(id); }
+      } catch {}
+    }, 3000);
     return;
   }
 

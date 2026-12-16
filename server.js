@@ -111,10 +111,55 @@ app.get('/api/orders', (req, res) => {
   res.json({ orders: list });
 });
 
-app.get('/api/orders/:id', (req, res) => {
-  const order = loadOrders()[req.params.id];
+app.get('/api/orders/:id', async (req, res) => {
+  const orders = loadOrders();
+  const order = orders[req.params.id];
   if (!order) return res.status(404).json({ error: 'not found' });
-  res.json({ order: publicOrder(order), windowMs: DELIVERY_WINDOW_MS });
+  if (order.status === 'awaiting') {
+    try {
+      const inv = await vendorFiber.getInvoice(order.paymentHash);
+      if (inv.status === 'Received') {
+        order.status = 'locked';
+        order.lockedAt = Date.now();
+        saveOrders(orders);
+      } else if (inv.status === 'Cancelled' || inv.status === 'Expired') {
+        order.status = 'created';
+        order.invoice = null;
+        order.paymentHash = null;
+        saveOrders(orders);
+      }
+    } catch (err) {
+      console.error(`invoice check failed for ${order.id}: ${err.message}`);
+    }
+  }
+  res.json({ order: publicOrder(order), invoice: order.status === 'awaiting' ? order.invoice : null, windowMs: DELIVERY_WINDOW_MS });
+});
+
+// Wallet-first flow: create the hold invoice for H so the buyer can scan it and pay from their own wallet.
+app.post('/api/orders/:id/invoice', async (req, res) => {
+  const orders = loadOrders();
+  const order = orders[req.params.id];
+  if (!order) return res.status(404).json({ error: 'not found' });
+  if (order.status !== 'created') return res.status(409).json({ error: `order is ${order.status}` });
+  const { paymentHash } = req.body || {};
+  if (!/^0x[0-9a-f]{64}$/i.test(paymentHash || '')) return res.status(400).json({ error: 'paymentHash must be 0x + 32 bytes hex' });
+  try {
+    const inv = await vendorFiber.newInvoice({
+      amountShannons: BigInt(order.amountShannons),
+      description: `Doorpay ${order.id}: ${order.item} (${order.buyerName})`,
+      hashAlgorithm: 'sha256',
+      paymentHash,
+      expirySeconds: 3600,
+      finalExpiryDeltaMs: HTLC_BACKSTOP_MS,
+    });
+    order.paymentHash = paymentHash;
+    order.invoice = inv.invoice_address;
+    order.status = 'awaiting';
+    saveOrders(orders);
+    res.json({ order: publicOrder(order), invoice: inv.invoice_address });
+  } catch (err) {
+    res.status(502).json({ error: `invoice failed: ${err.message}` });
+  }
 });
 
 // Buyer's browser generated s and sends only H = sha256(s). The server never sees s here.
