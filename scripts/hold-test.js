@@ -2,7 +2,7 @@
 // settle path and the reject/cancel path against the real RPC, empirically - see NOTES.md
 // for what this found.
 import crypto from 'crypto';
-import { FiberClient } from '../../qorbit-fiber/backend/src/services/fiber.js';
+import { FiberClient } from './lib/fiber.js';
 
 const provider = new FiberClient(process.env.PROVIDER_FIBER_RPC || 'http://127.0.0.1:8227');
 const agent = new FiberClient(process.env.AGENT_FIBER_RPC || 'http://127.0.0.1:8237');
