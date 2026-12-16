@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Doorpay - pay on delivery, without the cash</title>
+<style>
+  :root { --ink:#111; --muted:#6b6b6b; --line:#e5e5e5; --bg:#fafafa; --green:#15803d; --amber:#b45309; --red:#b91c1c; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, sans-serif; color:var(--ink); background:var(--bg); }
+  header { background:#fff; border-bottom:1px solid var(--line); padding:14px 18px; display:flex; justify-content:space-between; align-items:center; }
+  header b { font-size:18px; }
+  nav a { margin-left:14px; color:var(--ink); text-decoration:none; font-size:14px; }
+  main { max-width:520px; margin:0 auto; padding:18px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:14px; }
+  h1 { font-size:22px; margin:6px 0 10px; }
+  h2 { font-size:17px; margin:4px 0 10px; }
+  label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
+  input, textarea { width:100%; padding:11px; font-size:16px; border:1px solid var(--line); border-radius:8px; }
+  button { width:100%; padding:13px; font-size:16px; border:0; border-radius:10px; background:var(--ink); color:#fff; margin-top:12px; cursor:pointer; }
+  button.secondary { background:#fff; color:var(--ink); border:1px solid var(--ink); }
+  button.danger { background:var(--red); }
+  button:disabled { opacity:.5; }
+  .chip { display:inline-block; padding:3px 9px; border-radius:999px; font-size:12px; font-weight:600; }
+  .locked { background:#fef3c7; color:var(--amber); }
+  .paid { background:#dcfce7; color:var(--green); }
+  .refunded { background:#fee2e2; color:var(--red); }
+  .created { background:#e5e7eb; color:#374151; }
+  .row { display:flex; justify-content:space-between; align-items:center; padding:10px 0; border-bottom:1px solid var(--line); font-size:15px; }
+  .row:last-child { border-bottom:0; }
+  .muted { color:var(--muted); font-size:13px; }
+  .big { font-size:34px; font-weight:700; color:var(--green); text-align:center; margin:14px 0 4px; }
+  .center { text-align:center; }
+  #qr { display:flex; justify-content:center; margin:10px 0; }
+  #qr img, #qr canvas { width:260px; height:260px; }
+  #reader { width:100%; }
+  .err { color:var(--red); font-size:14px; margin-top:8px; }
+  .hero { text-align:center; padding:26px 0 8px; }
+  .steps { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; }
+  .step { background:#fff; border:1px solid var(--line); border-radius:10px; padding:12px; font-size:14px; }
+  .badge { display:inline-block; font-size:12px; color:var(--green); border:1px solid #bbf7d0; background:#f0fdf4; padding:4px 10px; border-radius:999px; margin-top:8px; }
+</style>
+</head>
+<body>
+<header>
+  <a href="#/" style="text-decoration:none;color:inherit"><b>Doorpay</b></a>
+  <nav><a href="#/vendor">Vendor</a><a href="#/rider">Rider</a></nav>
+</header>
+<main id="app"></main>
+
+<script src="https://unpkg.com/qrcode@1.5.3/build/qrcode.min.js"></script>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script>
+const NGN_PER_CKB = 2500;
+const $app = document.getElementById('app');
+const api = {
+  async req(method, url, body) {
+    const r = await fetch(url, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || `request failed (${r.status})`);
+    return data;
+  },
+  get: (u) => api.req('GET', u),
+  post: (u, b) => api.req('POST', u, b || {}),
+};
+const naira = (shannons) => '₦' + Math.round((Number(shannons) / 1e8) * NGN_PER_CKB).toLocaleString();
+const ckbOf = (shannons) => (Number(shannons) / 1e8).toFixed(2) + ' CKB';
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const chip = (status) => {
+  const label = { created:'Awaiting payment', locked:'Locked 🔒', delivered:'Paid ✓', refunded:'Refunded ↩', expired:'Refunded ↩' }[status] || status;
+  const cls = { created:'created', locked:'locked', delivered:'paid', refunded:'refunded', expired:'refunded' }[status] || 'created';
+  return `<span class="chip ${cls}">${label}</span>`;
+};
+
+async function sha256Hex(bytes) {
+  const d = await crypto.subtle.digest('SHA-256', bytes);
+  return '0x' + [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+const toHex = (u8) => [...u8].map((b) => b.toString(16).padStart(2, '0')).join('');
+const fromHex = (hex) => new Uint8Array(hex.replace(/^0x/, '').match(/.{2}/g).map((h) => parseInt(h, 16)));
+
+function route() {
+  const h = location.hash.replace(/^#/, '') || '/';
+  if (h.startsWith('/o/')) return orderPage(h.slice(3));
+  if (h === '/vendor') return vendorPage();
+  if (h === '/rider') return riderPage();
+  return landing();
+}
+window.addEventListener('hashchange', route);
+
+async function landing() {
+  let stats = {};
+  try { stats = await api.get('/api/stats'); } catch {}
+  $app.innerHTML = `
+    <div class="hero">
+      <h1>Pay on delivery, without the cash.</h1>
+      <p class="muted">The delivery code is the payment.</p>
+      <span class="badge">Live on CKB testnet · Fiber</span>
+    </div>
+    <div class="card">
+      <div class="row"><span>Orders</span><b>${stats.orders ?? '—'}</b></div>
+      <div class="row"><span>Locked now</span><b>${stats.lockedValueShannons ? ckbOf(stats.lockedValueShannons) : '—'}</b></div>
+      <div class="row"><span>Paid on delivery</span><b>${stats.settledValueShannons ? ckbOf(stats.settledValueShannons) : '—'}</b></div>
+      <div class="row"><span>Refunded automatically</span><b>${stats.refunds ?? '—'}</b></div>
+      <div class="row"><span>Median settle</span><b>${stats.medianSettleMs != null ? stats.medianSettleMs + ' ms' : '—'}</b></div>
+    </div>
+    <div class="steps">
+      <div class="step"><b>1 · Order</b><br><span class="muted">Vendor makes an order and shares a link.</span></div>
+      <div class="step"><b>2 · Lock</b><br><span class="muted">Buyer's payment is locked, not paid yet.</span></div>
+      <div class="step"><b>3 · Scan</b><br><span class="muted">Rider scans the buyer's delivery code.</span></div>
+      <div class="step"><b>4 · Paid</b><br><span class="muted">Vendor is paid instantly. Rejected = refunded.</span></div>
+    </div>
+    <p class="muted center" style="margin-top:16px">Demo: buyer wallets are hosted (testnet). Rate fixed at ₦${NGN_PER_CKB.toLocaleString()} / CKB.</p>
+    <button onclick="location.hash='#/vendor'">Start as vendor</button>
+    <button class="secondary" onclick="location.hash='#/rider'">Open rider scanner</button>`;
+}
+
+function vendorPage() {
+  $app.innerHTML = `
+    <div class="card">
+      <h2>New order</h2>
+      <label>Item</label><input id="item" placeholder="Ankara jacket, size M" />
+      <label>Price (CKB) <span class="muted" id="ngn"></span></label><input id="price" type="number" step="0.01" min="0" placeholder="10" />
+      <label>Buyer name</label><input id="buyer" placeholder="Tope" />
+      <label>Vendor name</label><input id="vendor" value="Ada's Thrift, Yaba" />
+      <button id="create">Create order &amp; get link</button>
+      <div id="made"></div>
+    </div>
+    <h2>Orders</h2>
+    <div class="card" id="orders">Loading…</div>`;
+  const price = document.getElementById('price');
+  price.oninput = () => (document.getElementById('ngn').textContent = price.value ? '≈ ₦' + Math.round(price.value * NGN_PER_CKB).toLocaleString() : '');
+  document.getElementById('create').onclick = async () => {
+    try {
+      const { id, link } = await api.post('/api/orders', {
+        item: document.getElementById('item').value,
+        priceCkb: price.value,
+        buyerName: document.getElementById('buyer').value,
+        vendorName: document.getElementById('vendor').value,
+      });
+      const url = location.origin + '/#' + link;
+      document.getElementById('made').innerHTML = `<p class="muted">Share with the buyer:</p><textarea readonly rows="2">${url}</textarea>`;
+      loadVendorOrders();
+    } catch (e) { document.getElementById('made').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  };
+  loadVendorOrders();
+}
+async function loadVendorOrders() {
+  const el = document.getElementById('orders');
+  if (!el) return;
+  try {
+    const { orders } = await api.get('/api/orders');
+    el.innerHTML = orders.length ? orders.map((o) => `
+      <div class="row"><div><b>${esc(o.item)}</b><div class="muted">${esc(o.buyerName)} · ${naira(o.amountShannons)}</div></div>${chip(o.status)}</div>`).join('') : '<span class="muted">No orders yet.</span>';
+  } catch (e) { el.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+
+async function orderPage(id) {
+  $app.innerHTML = '<div class="card">Loading…</div>';
+  let data;
+  try { data = await api.get(`/api/orders/${id}`); } catch (e) { $app.innerHTML = `<div class="card err">${esc(e.message)}</div>`; return; }
+  const o = data.order;
+  const secretKey = 'doorpay:secret:' + id;
+
+  if (o.status === 'created') {
+    $app.innerHTML = `
+      <div class="card">
+        <h1>${esc(o.item)}</h1>
+        <div class="row"><span>From</span><b>${esc(o.vendorName)}</b></div>
+        <div class="row"><span>Amount</span><b>${naira(o.amountShannons)} <span class="muted">(${ckbOf(o.amountShannons)})</span></b></div>
+        <div class="row"><span>Buyer</span><b>${esc(o.buyerName)}</b></div>
+        <p class="muted">Funds are locked, not paid. They only reach the vendor when you scan your delivery code at the door. Rejected or not delivered within ${Math.round(data.windowMs / 3600000)} hours = refunded.</p>
+        <button id="lock">Pay &amp; lock</button>
+        <div id="msg"></div>
+      </div>`;
+    document.getElementById('lock').onclick = async () => {
+      const btn = document.getElementById('lock');
+      btn.disabled = true; btn.textContent = 'Locking… (~10s)';
+      try {
+        const secret = crypto.getRandomValues(new Uint8Array(32));
+        const paymentHash = await sha256Hex(secret);
+        localStorage.setItem(secretKey, toHex(secret));
+        await api.post(`/api/orders/${id}/lock`, { paymentHash });
+        orderPage(id);
+      } catch (e) {
+        btn.disabled = false; btn.textContent = 'Pay & lock';
+        document.getElementById('msg').innerHTML = `<p class="err">${esc(e.message)}</p>`;
+      }
+    };
+    return;
+  }
+
+  if (o.status === 'locked') {
+    const secret = localStorage.getItem(secretKey);
+    const remainingMs = Math.max(0, o.lockedAt + data.windowMs - Date.now());
+    $app.innerHTML = `
+      <div class="card">
+        <div class="row"><span>${esc(o.item)}</span>${chip('locked')}</div>
+        <p class="muted">${naira(o.amountShannons)} locked. Show this code to the rider at the door.</p>
+        <div id="qr"></div>
+        <p class="center muted">Expires in <span id="cd"></span></p>
+        <button class="danger" id="reject">Reject item (refund)</button>
+        <div id="msg"></div>
+      </div>`;
+    if (secret) QRCode.toCanvas(document.createElement('canvas'), secret, { width: 260 }, (err, canvas) => {
+      if (!err) document.getElementById('qr').appendChild(canvas);
+    });
+    else document.getElementById('qr').innerHTML = '<p class="err">Delivery code missing on this device.</p>';
+    const tick = () => {
+      const ms = Math.max(0, o.lockedAt + data.windowMs - Date.now());
+      const h = Math.floor(ms / 3600000), m = Math.floor((ms % 3600000) / 60000);
+      const el = document.getElementById('cd'); if (el) el.textContent = `${h}h ${m}m`;
+    };
+    tick(); const iv = setInterval(() => { if (!document.getElementById('cd')) return clearInterval(iv); tick(); }, 30000);
+    document.getElementById('reject').onclick = async () => {
+      if (!confirm('Reject this item and get a refund?')) return;
+      try { await api.post(`/api/orders/${id}/reject`, { reason: 'buyer rejected item' }); orderPage(id); }
+      catch (e) { document.getElementById('msg').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+    };
+    return;
+  }
+
+  $app.innerHTML = `
+    <div class="card center">
+      <h1>${esc(o.item)}</h1>
+      ${chip(o.status)}
+      <div class="big">${o.status === 'delivered' ? '✓ PAID ' + naira(o.amountShannons) : naira(o.amountShannons)}</div>
+      <p class="muted">${o.status === 'delivered' ? `Settled in ${o.settleMs} ms` : o.status === 'refunded' || o.status === 'expired' ? 'Funds returned to you.' : ''}</p>
+      <p class="muted">${esc(o.reason || '')}</p>
+    </div>`;
+}
+
+function riderPage() {
+  $app.innerHTML = `
+    <div class="card">
+      <h2>Scan delivery code</h2>
+      <div id="reader"></div>
+      <label>Or paste the code</label><textarea id="paste" rows="2" placeholder="64-char hex code"></textarea>
+      <label>Order id</label><input id="oid" placeholder="order id from the buyer's link" />
+      <button id="go">Confirm delivery</button>
+      <div id="result"></div>
+    </div>`;
+  const scanner = new Html5Qrcode('reader');
+  scanner.start({ facingMode: 'environment' }, { fps: 8, qrbox: 220 }, (text) => {
+    document.getElementById('paste').value = text;
+    scanner.stop().catch(() => {});
+    confirmDelivery();
+  }, () => {}).catch(() => {
+    document.getElementById('reader').innerHTML = '<p class="muted">Camera unavailable. Paste the code below.</p>';
+  });
+  document.getElementById('go').onclick = confirmDelivery;
+  async function confirmDelivery() {
+    const preimage = document.getElementById('paste').value.trim();
+    const id = document.getElementById('oid').value.trim();
+    const out = document.getElementById('result');
+    if (!id || !preimage) { out.innerHTML = '<p class="err">Need an order id and a code.</p>'; return; }
+    out.innerHTML = 'Settling…';
+    try {
+      const { order, settleMs } = await api.post(`/api/orders/${id}/deliver`, { preimage });
+      out.innerHTML = `<div class="big">PAID ${naira(order.amountShannons)}</div><p class="center muted">Settled in ${settleMs} ms</p>`;
+    } catch (e) { out.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  }
+}
+
+route();
+</script>
+</body>
+</html>
