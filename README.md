@@ -9,9 +9,12 @@ cash, no escrow contract, no per-order gas.
 
 ## How it uses Fiber
 
-- **Lock**: the vendor's node creates a hold invoice for H = sha256(s), where s is a
-  32-byte secret generated in the buyer's browser. The buyer pays; the HTLC is held
-  (`Received`) and the vendor cannot claim it.
+- **Lock**: the buyer's browser generates a 32-byte secret s and sends only H = sha256(s).
+  The vendor's node creates a hold invoice for H, and the order page shows it as a QR code.
+  The buyer scans it with a Fiber wallet and pays; once the HTLC is held (`Received`) the
+  order moves to locked, and the vendor cannot claim the funds yet. A hosted demo wallet
+  can pay instead, as a fallback. Wallets must support hold invoices (a payment hash with
+  no preimage) to pay this QR.
 - **Deliver**: the rider scans s from the buyer's QR. The server checks sha256(s) = H and
   calls `settle_invoice`, which releases the funds to the vendor in about 2 seconds.
 - **Reject / expire**: `cancel_invoice` on the held invoice returns the funds to the buyer.
