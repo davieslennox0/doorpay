@@ -1,0 +1,13 @@
+{
+  "name": "doorpay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "gate": "node scripts/hold-test.js"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.5.0",
+    "bs58": "^6.0.0"
+  }
+}
