@@ -8,6 +8,7 @@ import { fileURLToPath } from 'url';
 import { FiberClient } from './lib/fiber.js';
 import { getPqKeypair, signReceipt, toBase64, verifyPqSignature } from './lib/pq-signing.js';
 import { AnchorService, readAnchors, leafFor } from './lib/anchor.js';
+import QRCode from 'qrcode';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.DOORPAY_PORT || 3201);
@@ -132,7 +133,9 @@ app.get('/api/orders/:id', async (req, res) => {
       console.error(`invoice check failed for ${order.id}: ${err.message}`);
     }
   }
-  res.json({ order: publicOrder(order), invoice: order.status === 'awaiting' ? order.invoice : null, windowMs: DELIVERY_WINDOW_MS });
+  const awaiting = order.status === 'awaiting' && order.invoice;
+  const qrSvg = awaiting ? await QRCode.toString(order.invoice, { type: 'svg', margin: 1 }) : null;
+  res.json({ order: publicOrder(order), invoice: awaiting ? order.invoice : null, qrSvg, windowMs: DELIVERY_WINDOW_MS });
 });
 
 // Wallet-first flow: create the hold invoice for H so the buyer can scan it and pay from their own wallet.

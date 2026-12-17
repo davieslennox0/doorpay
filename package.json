@@ -11,6 +11,8 @@
     "@noble/hashes": "^2.5.0",
     "@noble/post-quantum": "^0.8.0",
     "bs58": "^6.0.0",
-    "express": "^5.3.0"
+    "express": "^5.3.0",
+    "html5-qrcode": "^2.3.8",
+    "qrcode": "^1.5.4"
   }
 }
