@@ -210,7 +210,6 @@ async function orderPage(id) {
         <div class="row"><span>${esc(o.item)}</span>${chip('created')}</div>
         <p class="muted">Scan with a Fiber wallet to pay ${naira(o.amountShannons)} (${ckbOf(o.amountShannons)}). It locks until you scan the delivery code at the door.</p>
         <div id="qr" style="width:260px;margin:12px auto"></div>
-        <p class="muted" style="word-break:break-all;font-size:11px">${esc(data.invoice || '')}</p>
         <p class="muted">Waiting for your wallet…</p>
         <div id="msg"></div>
       </div>`;
